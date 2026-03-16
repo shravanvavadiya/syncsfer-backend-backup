@@ -1,0 +1,2811 @@
+const taskModel = require("../models/taskModel");
+const userModel = require("../models/userModel");
+const subCategoryModel = require("../models/subCategoryModel");
+const categoryModel = require("../models/categoryModel");
+const notInterestedModel = require("../models/notIntrestedModel");
+const { findUserById } = require("./userControllers");
+const Joi = require("../service/joiValidation");
+const { default: mongoose } = require("mongoose");
+const { search } = require("../routes/taskRoutes");
+const taskRequestModel = require("../models/taskRequestModel");
+const chatModel = require("../models/chatModel");
+const moment = require('moment')
+const groupMessageModel = require("../models/groupMessageModel");
+exports.taskCreate = async (req, res, next) => {
+  try {
+    console.log("1111111111111111111111111111111111");
+
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    /* #swagger.requestBody = {
+            required: true,
+            content: {
+                "application/json": {
+                    schema: {
+                        $ref: "#/components/schemas/createTask"
+                    }  
+                }
+            }
+        } 
+    */
+
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+    const {
+      title,
+      description,
+      type,
+      credit_hours,
+      schedule_time,
+      location,
+      skills,
+      taskType,
+      receiver
+    } = req.body;
+
+    // const validateData = await Joi.taskCreate.validateAsync(req.body);
+
+    // console.log("Skills===>", skills?.split(","));
+    // const allSkills = skills?.split(",");
+    const findSkills = await subCategoryModel.find({
+      _id: { $in: skills },
+    });
+    const skillIds = findSkills.map((val) => val._id.toString());
+    console.log("skillIds===>", skillIds);
+
+    console.log("req.body===>", req.body);
+    const createTask = await taskModel.create({
+      userId: userDetails?._id,
+      title: title,
+      description: description,
+      type: type,
+      taskType,
+      credit_hours: +credit_hours,
+      schedule_time: schedule_time,
+      location: location,
+      skills: skillIds,
+    });
+
+    const taskData = await taskModel
+      .findById(createTask?._id)
+      .populate("skills");
+
+    if (taskType === "chat") {
+      const createTaskRequest = await taskRequestModel.create({ task: createTask._id, user: userId, toUser: receiver })
+      const input = { fromUser: userId, toUser: receiver, message: "", type: "task", reqId: createTaskRequest._id, isFromRead: true }
+      await chatModel.create(input)
+    }
+    res.status(200).json({
+      status: true,
+      message: "User Task Create Successfully",
+      data: taskData,
+    });
+  } catch (error) {
+    console.log("taskCreate--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.myTaskList = async (req, res, next) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+    // const scheduleTimesQuery = await this.scheduleTimesGetLocalFormate()
+
+    const userTasks = await taskModel.aggregate([
+      {
+        $match: {
+          userId: userDetails?._id,
+        },
+      },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      // ...scheduleTimesQuery,
+      // { $unset: ["scheduleTimeSet", "schedule_time", "__v"] },
+    ]);
+
+    res.status(200).json({
+      status: true,
+      message: "My Task List Retrive Successfully",
+      data: userTasks,
+    });
+  } catch (error) {
+    console.log("myTaskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.favoriteAndUnFavorite = async (req, res, next) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+    /*  #swagger.parameters['taskId'] = {
+            in: 'query',
+            type: 'string',
+            required: true
+    } */
+
+    const userId = req.user._id;
+    const taskId = req.query.taskId;
+
+    const userDetails = await findUserById(userId, res);
+    if (!taskId) {
+      res.status(404).json({ status: false, message: "Please select task" });
+    }
+
+    const findTask = await this.taskFindById(taskId, res);
+    const checkUserfavoriteTask = await userModel.findOne({
+      _id: userDetails?._id,
+      favoriteTasks: findTask?._id,
+    });
+    var message;
+    if (checkUserfavoriteTask) {
+      await userModel.findOneAndUpdate(
+        { _id: userDetails?._id },
+        { $pull: { favoriteTasks: findTask?._id } },
+        { new: true }
+      );
+      message = "Task Remove Favorite Successfully";
+    } else {
+      await userModel.findOneAndUpdate(
+        { _id: userDetails?._id },
+        { $push: { favoriteTasks: findTask?._id } },
+        { new: true }
+      );
+      message = "Task Add Favorite Successfully";
+    }
+
+    res.status(200).json({
+      status: true,
+      message: message,
+    });
+  } catch (error) {
+    console.log("favoriteAndUnFavorite--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.userFavoriteTaskList = async (req, res, next) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    /*  #swagger.parameters['page'] = {
+             in: 'query',
+             type: 'string',
+             required: true
+     } */
+    /*  #swagger.parameters['limit'] = {
+            in: 'query',
+            type: 'string',
+            required: true
+    } */
+
+    const userId = req.user._id;
+    const { page, limit } = req.query;
+    const userDetails = await findUserById(userId, res);
+    const currentTime = moment().utc().valueOf()
+    // const scheduleTimesQuery = await this.scheduleTimesGetLocalFormate()
+
+    const queryArray = [
+      { $match: { _id: { $in: userDetails?.favoriteTasks }, "schedule_time.start_time": { $gt: currentTime } } },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $lookup: {
+                from: "reviews",
+                let: { userId: "$_id" },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                      }
+                    }
+                  }
+                ],
+                as: "reviewData",
+              },
+            },
+            {
+              $addFields: {
+                totalReview: { $size: "$reviewData" },
+                isStarUser: { $in: ["$_id", userDetails?.starUser || []] },
+                isMarkUnRead: { $in: ["$_id", userDetails?.markUnRead || []] },
+              }
+            },
+            {
+              $project: {
+                name: 1,
+                profileImage: 1,
+                profession: 1,
+                bio: 1,
+                rating: 1,
+                totalReview: 1,
+                isMarkUnRead: 1,
+                isStarUser: 1
+              },
+            },
+          ],
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $lookup: {
+          from: "not-interesteds",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                reason: 1,
+              },
+            },
+            {
+              $lookup: {
+                from: "reasons",
+                localField: "reason",
+                foreignField: "_id",
+                as: "reasonsData",
+              },
+
+            },
+            {
+              $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+            },
+          ],
+          as: "notinterestedData",
+        },
+      },
+      {
+        $addFields: {
+          isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] }
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+        }
+      },
+      {
+        $addFields: {
+          isFavorite: true
+        }
+      },
+      {
+        $unwind: { path: "$notinterestedData", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $addFields: {
+          reason: "$notinterestedData.reasonsData" // Add only the 'title' field to root
+        }
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { task: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$task", "$$task"] }
+              }
+            }
+          ],
+          as: "taskReviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalTaskReview: { $size: "$taskReviewData" }
+        }
+      },
+      { $project: { notinterestedData: 0, taskReviewData: 0, requestedTaskData: 0 } }
+    ]
+
+
+    const [totalTask] = await taskModel.aggregate(queryArray).count("totalTask");
+    if (page && limit) {
+      queryArray.push({ $skip: (+page - 1) * +limit }, { $limit: +limit })
+    }
+    const favoriteTaskList = await taskModel.aggregate(queryArray);
+
+
+    res.status(200).json({
+      status: true,
+      message: "User Favorute Task List Retrive",
+      data: favoriteTaskList,
+      totalTask: totalTask?.totalTask || 0
+
+    });
+  } catch (error) {
+    console.log("taskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.allTaskList = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+
+    /* #swagger.requestBody = {
+        required: true,
+        content: {
+            "application/json": {
+                schema: {
+                    type: "object",
+                    properties: {
+                        search: {
+                            type: "string",
+                            required: false
+                        },
+                        minHours: {
+                            type: "string",
+                            required: false
+                        },
+                        maxHours: {
+                            type: "string",
+                            required: false
+                        },
+                        taskType: {
+                            type: "string",
+                            required: false
+                        },
+                        sortBy: {
+                            type: "string",
+                            required: false
+                        },
+                        latitude: {
+                            type: "number",
+                            required: false
+                        },
+                        longitude: {
+                            type: "number",
+                            required: false
+                        },
+                        rating: {
+                            type: "number",
+                            required: false
+                        },
+                        skillType: {
+                            type: "array",
+                            items: {
+                                type: "string"
+                            },
+                            required: false
+                        }
+                    }
+                }
+            }
+        }
+    } */
+
+    /* #swagger.parameters['page'] = {
+          in: 'query',
+          type: 'string',
+          required: false
+    } */
+    /* #swagger.parameters['limit'] = {
+          in: 'query',
+          type: 'string',
+          required: false
+    } */
+
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+    // const skillName = req.query.skillName ?? "";
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 10;
+    const {
+      search,
+      skillType,
+      minHours,
+      maxHours,
+      taskType,
+      rating,
+      sortBy,
+      latitude,
+      longitude
+    } = req.body;
+
+    const skip = (+page - 1) * +limit;
+
+    const userData = await userModel
+      .findById(userDetails?._id)
+      .populate("skills");
+
+    const userSkills = userData.skills.map((val) => val.name);
+    console.log("userSkills===>", userSkills);
+
+    const userArray = [
+      {
+
+        $lookup: {
+          from: "reviews",
+          let: { userId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                }
+              }
+            }
+          ],
+          as: "reviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalReview: { $size: "$reviewData" },
+          isStarUser: { $in: ["$_id", userDetails?.starUser || []] },
+          isMarkUnRead: { $in: ["$_id", userDetails?.markUnRead || []] },
+        }
+      },
+      {
+        $project: {
+          name: 1,
+          profileImage: 1,
+          profession: 1,
+          bio: 1,
+          rating: 1,
+          totalReview: 1,
+          location: 1,
+          isStarUser: 1,
+          isMarkUnRead: 1
+        },
+      },
+    ]
+    // if (latitude && longitude) {
+    //   const userCoordinate = [+longitude, +latitude]
+
+    //   userArray.unshift(
+    //     {
+    //       $geoNear: {
+    //         near: {
+    //           type: "Point",
+    //           coordinates: userCoordinate,
+    //         },
+    //         distanceField: "distance",
+    //         spherical: true,
+    //         minDistance: 0,
+    //       },
+    //     },
+    //     {
+    //       $addFields: {
+    //         distanceInKilometers: { $divide: ["$distance", 1000] }
+    //       }
+    //     },
+    //     {
+    //       $sort: { distance: 1 }
+    //     }
+    //   )
+    // }
+    const currentTime = moment().utc().valueOf()
+    console.log(currentTime, "============ currentTime ===========");
+
+    const query = [
+      { $match: { userId: { $nin: [userDetails._id] }, taskType: "home", task_assign: false, "schedule_time.start_time": { $gt: currentTime } } },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: userArray,
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      ...(latitude && longitude
+        ? [
+          {
+            $set: {
+              userLongitude: { $arrayElemAt: ["$user.location.coordinates", 0] },
+              userLatitude: { $arrayElemAt: ["$user.location.coordinates", 1] },
+            }
+          },
+          {
+            $set: {
+              distance: {
+                $sqrt: {
+                  $add: [
+                    { $pow: [{ $subtract: ["$userLongitude", +longitude] }, 2] },
+                    { $pow: [{ $subtract: ["$userLatitude", +latitude] }, 2] }
+                  ]
+                }
+              }
+            }
+          },
+        ]
+        : []),
+      {
+        $lookup: {
+          from: "not-interesteds",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                reason: 1,
+              },
+            },
+            {
+              $lookup: {
+                from: "reasons",
+                localField: "reason",
+                foreignField: "_id",
+                as: "reasonsData",
+              },
+
+            },
+            {
+              $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+            },
+          ],
+          as: "notinterestedData",
+        },
+      },
+      {
+        $addFields: {
+          isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] }
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+
+      {
+        $unwind: { path: "$notinterestedData", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] },
+          isFavorite: { $in: ["$_id", userData.favoriteTasks] },
+          reason: "$notinterestedData.reasonsData"
+        }
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { task: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$task", "$$task"] }
+              }
+            }
+          ],
+          as: "taskReviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalTaskReview: { $size: "$taskReviewData" }
+        }
+      },
+      // ...scheduleTimesQuery,
+
+    ];
+    if (search) {
+      query.push({ $match: { $or: [{ "type.name": RegExp(search, "i") }, { "skills.name": RegExp(search, "i") }, { title: RegExp(search, "i") }] } },)
+    }
+    query.push({ $sort: { createdAt: -1 } },
+      { $project: { notinterestedData: 0, taskReviewData: 0, requestedTaskData: 0 } })
+    //----- filter page data ----
+    const shortData = {};
+    if (sortBy == "new") {
+      // query.push({ $sort: { createdAt: -1 } });
+      shortData.createdAt = -1;
+    }
+    if (sortBy == "popular") {
+      // query.push({ $sort: { totalReview: -1 } });
+      shortData.totalTaskReview = -1;
+    }
+    if (sortBy == "mostSearch") {
+      // query.push({ $sort: { totalReview: -1 } });
+      shortData.searchCount = -1;
+    }
+    if (sortBy == "nearBy") {
+      shortData.distance = 1;
+    }
+
+
+
+    if (minHours && maxHours) {
+      query.push({
+        $match: {
+          credit_hours: { $gte: parseInt(minHours), $lte: parseInt(maxHours) },
+        },
+      });
+    }
+    if (taskType && taskType === 'online') {
+      query.push({ $match: { location: 'online' } });
+    }
+    if (taskType && taskType == 'virtually') {
+      query.push({ $match: { location: { $nin: ['online'] } } });
+    }
+
+    if (sortBy == "bestMatch" && skillType?.length === 0) {
+      query.unshift({ $match: { skills: { $in: userDetails.skills } } });
+    }
+    if (skillType?.length > 0 && sortBy !== "bestMatch") {
+      const newSkill = skillType.map((_data) => { return new mongoose.Types.ObjectId(_data) })
+      query.unshift({
+        $match: { skills: { $in: newSkill } },
+      });
+    }
+    if (skillType?.length > 0 && sortBy == "bestMatch") {
+      const newSkill = skillType.map((_data) => { return new mongoose.Types.ObjectId(_data) })
+      query.unshift({
+        $match: { skills: { $in: [...newSkill, ...userDetails.skills] } },
+      });
+    }
+    if (rating) {
+      query.push({
+        $match: { rating: { $gte: rating } },
+      });
+    }
+    if (sortBy && sortBy !== "bestMatch") {
+      query.push({ $sort: { ...shortData } });
+    }
+
+    const [totalTask] = await taskModel.aggregate(query).count("totalTask");
+    const taskList = await taskModel.aggregate([
+      ...query,
+      { $skip: +skip },
+      { $limit: +limit },
+    ]);
+
+    res.status(200).json({
+      status: true,
+      message: "Task list retrieve successfully",
+      data: taskList,
+      totalTask: totalTask?.totalTask || 0
+    });
+  } catch (error) {
+    console.log("allTaskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.taskDetails = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    /*  #swagger.parameters['task'] = {
+             in: 'query',
+             type: 'string',
+             required: true
+     } */
+
+    const userId = req.user._id;
+    const { task } = req.query;
+    const currentUser = await findUserById(userId, res);
+
+    // const scheduleTimesQuery = await this.scheduleTimesGetLocalFormate()
+
+    const queryArray = [
+      { $match: { _id: new mongoose.Types.ObjectId(task) } },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $lookup: {
+                from: "reviews",
+                let: { userId: "$_id" },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                      }
+                    }
+                  },
+                ],
+                as: "reviewData",
+              },
+            },
+            {
+              $addFields: {
+                totalReview: { $size: "$reviewData" },
+                isStarUser: { $in: ["$_id", currentUser?.starUser || []] },
+                isMarkUnRead: { $in: ["$_id", currentUser?.markUnRead || []] }
+              }
+            },
+            {
+              $project: {
+                name: 1,
+                profileImage: 1,
+                profession: 1,
+                bio: 1,
+                rating: 1,
+                totalReview: 1,
+                isStarUser: 1,
+                isMarkUnRead: 1,
+                favoriteUsers: 1,
+                favoriteTasks: 1
+              },
+            },
+          ],
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $lookup: {
+          from: "not-interesteds",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                reason: 1,
+              },
+            },
+            {
+              $lookup: {
+                from: "reasons",
+                localField: "reason",
+                foreignField: "_id",
+                as: "reasonsData",
+              },
+
+            },
+            {
+              $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+            },
+          ],
+          as: "notinterestedData",
+        },
+      },
+      {
+        $addFields: {
+          isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] }
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+        }
+      },
+      {
+        $addFields: {
+          isFavorite: { $in: [new mongoose.Types.ObjectId(task), currentUser.favoriteTasks || []] }
+        }
+      },
+      {
+        $unwind: { path: "$notinterestedData", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $addFields: {
+          reason: "$notinterestedData.reasonsData" // Add only the 'title' field to root
+        }
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { task: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$task", "$$task"] }
+              }
+            }
+          ],
+          as: "taskReviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalTaskReview: { $size: "$taskReviewData" }
+        }
+      },
+      { $project: { notinterestedData: 0, taskReviewData: 0, requestedTaskData: 0 } }
+    ]
+
+    const [taskDetails] = await taskModel.aggregate(queryArray);
+
+
+    res.status(200).json({
+      status: true,
+      message: "Task details retrieve successfully",
+      data: taskDetails
+    });
+  } catch (error) {
+    console.log("taskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.topSearchTask = async (req, res, next) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+
+
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+
+    const userData = await userModel
+      .findById(userDetails?._id)
+      .populate("skills");
+    const currentTime = moment().utc().valueOf()
+    const userSkills = userData.skills.map((val) => val.name);
+    console.log("userSkills===>", userSkills);
+    const userArray = [
+      {
+
+        $lookup: {
+          from: "reviews",
+          let: { userId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                }
+              }
+            }
+          ],
+          as: "reviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalReview: { $size: "$reviewData" },
+          isStarUser: { $in: ["$_id", userDetails?.starUser || []] },
+          isMarkUnRead: { $in: ["$_id", userDetails?.markUnRead || []] },
+        }
+      },
+      {
+        $project: {
+          name: 1,
+          profileImage: 1,
+          profession: 1,
+          bio: 1,
+          rating: 1,
+          totalReview: 1,
+          isMarkUnRead: 1,
+          isStarUser: 1
+        },
+      },
+    ]
+    // const query = [
+    //   {
+    //     $match: { userId: { $nin: [userDetails._id] } }
+    //   },
+    //   {
+    //     $lookup: {
+    //       from: "subcategories",
+    //       localField: "skills",
+    //       foreignField: "_id",
+    //       as: "skills",
+    //     },
+    //   },
+    //   {
+    //     $lookup: {
+    //       from: "categories",
+    //       localField: "type",
+    //       foreignField: "_id",
+    //       as: "type",
+    //       pipeline: [{ $project: { subCategory: 0 } }],
+    //     },
+    //   },
+    //   { $unwind: { path: "$type", preserveNullAndEmptyArrays: true } },
+    //   {
+    //     $lookup: {
+    //       from: "users",
+    //       localField: "userId",
+    //       foreignField: "_id",
+    //       as: "user",
+    //       pipeline: [
+    //         {
+    //           $lookup: {
+    //             from: "reviews",
+    //             let: { userId: "$_id" },
+    //             pipeline: [
+    //               {
+    //                 $match: {
+    //                   $expr: { $eq: ["$taskUser", "$$userId"] }
+    //                 }
+    //               }
+    //             ],
+    //             as: "reviewData",
+    //           },
+    //         },
+    //         {
+    //           $addFields: {
+    //             totalReview: { $size: "$reviewData" }
+    //           }
+    //         },
+    //         {
+    //           $project: {
+    //             name: 1,
+    //             profileImage: 1,
+    //             profession: 1,
+    //             bio: 1,
+    //             rating: 1,
+    //             totalReview: 1
+    //           },
+    //         },
+    //       ],
+    //     },
+    //   },
+    //   { $unwind: { path: "$user", preserveNullAndEmptyArrays: true } },
+    //   {
+    //     $lookup: {
+    //       from: "not-interesteds",
+    //       let: { taskId: "$_id", userId: { $toObjectId: userId } },
+    //       pipeline: [
+    //         {
+    //           $match: {
+    //             $expr: {
+    //               $and: [
+    //                 { $eq: ["$task", "$$taskId"] },
+    //                 { $eq: ["$user", "$$userId"] },
+    //               ],
+    //             },
+    //           },
+    //         },
+    //         {
+    //           $lookup: {
+    //             from: "reasons",
+    //             localField: "reason",
+    //             foreignField: "_id",
+    //             as: "reasonsData",
+    //           },
+    //         },
+    //         {
+    //           $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+    //         },
+    //         {
+    //           $project: { reason: "$reasonsData.title" }
+    //         },
+    //       ],
+    //       as: "notinterestedData",
+    //     },
+    //   },
+    //   {
+    //     $addFields: {
+    //       isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] },
+    //       reason: { $arrayElemAt: ["$notinterestedData.reason", 0] },
+    //       isFavorite: { $in: ["$_id", userData.favoriteTasks] },
+    //     }
+    //   },
+    //   {
+    //     $sort: { searchCount: -1 }
+    //   },
+    //   {
+    //     $project: {
+    //       notinterestedData: 0,
+    //       subcategories: 0
+    //     }
+    //   },
+    //   {
+    //     $limit: 5
+    //   }
+    // ];
+    const query = [
+      {
+        $match: { userId: { $nin: [userDetails._id] }, taskType: 'home', "schedule_time.start_time": { $gt: currentTime } }
+      },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: userArray,
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $lookup: {
+          from: "not-interesteds",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                reason: 1,
+              },
+            },
+            {
+              $lookup: {
+                from: "reasons",
+                localField: "reason",
+                foreignField: "_id",
+                as: "reasonsData",
+              },
+
+            },
+            {
+              $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+            },
+          ],
+          as: "notinterestedData",
+        },
+      },
+      {
+        $addFields: {
+          isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] }
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+        }
+      },
+      {
+        $addFields: {
+          isFavorite: { $in: ["$_id", userData.favoriteTasks] }
+        }
+      },
+      {
+        $unwind: { path: "$notinterestedData", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $addFields: {
+          reason: "$notinterestedData.reasonsData" // Add only the 'title' field to root
+        }
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { task: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$task", "$$task"] }
+              }
+            }
+          ],
+          as: "taskReviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalTaskReview: { $size: "$taskReviewData" }
+        }
+      },
+      {
+        $sort: { searchCount: -1 }
+      },
+      {
+        $project: {
+          notinterestedData: 0,
+          subcategories: 0,
+          taskReviewData: 0,
+          requestedTaskData: 0
+        }
+      },
+      {
+        $limit: 5
+      }
+    ];
+
+    //----- filter page data ----
+
+    const taskList = await taskModel.aggregate(query);
+
+    const findCategory = await categoryModel.find({}).select("-subCategory").sort({ searchCount: -1 }).limit(5)
+    res.status(200).json({
+      status: true,
+      message: "Task list retrieve successfully",
+      data: { topTask: taskList, topCategory: findCategory },
+    });
+  } catch (error) {
+    console.log("allTaskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.unLikeAndLike = async (req, res, next) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+    /* #swagger.requestBody = {
+       required: true,
+       content: {
+           "application/json": {
+               schema: {
+                   type: "object",
+                   properties: {
+                       taskId: {
+                           type: "string",
+                           required: true
+                       },
+                       reasonId: {
+                           type: "string",
+                           required: true
+                       },
+                       isRemove: {
+                           type: "boolean",
+                           required: true
+                       },
+                   }
+               }
+           }
+       }
+   } */
+
+    const userId = req.user._id;
+    const taskId = req.body.taskId;
+    const reason = req.body.reasonId;
+    const isRemove = req.body.isRemove;
+
+    const userDetails = await findUserById(userId, res);
+    if (!taskId) {
+      res.status(404).json({ status: false, message: "Please select task" });
+    }
+
+    const findTask = await this.taskFindById(taskId, res);
+    const checkUserfavoriteTask = await userModel.findOne({
+      _id: userDetails?._id,
+      notIntrested: findTask?._id,
+    });
+    var message;
+    console.log("isRemove ========>   ", typeof isRemove);
+    console.log("checkUserfavoriteTask ========>   ", checkUserfavoriteTask);
+
+    if (checkUserfavoriteTask && isRemove) {
+      console.log("11111111111111111");
+
+      await userModel.findOneAndUpdate(
+        { _id: userDetails?._id },
+        { $pull: { notIntrested: findTask?._id } },
+        { new: true }
+      );
+      message = "Remove task from not interested";
+      await notInterestedModel.findOneAndDelete({
+        task: findTask?._id,
+        user: userDetails?._id,
+      });
+    } else {
+      if (!checkUserfavoriteTask) {
+        console.log("22222222222222222222222");
+
+        await userModel.findOneAndUpdate(
+          { _id: userDetails?._id },
+          { $push: { notIntrested: findTask?._id } },
+          { new: true, }
+        );
+      }
+      console.log("333333333333333");
+      console.log(reason, "========= reason ==========");
+
+      await notInterestedModel.findOneAndUpdate({
+        task: findTask?._id,
+        user: userDetails?._id
+      }, {
+        task: findTask?._id,
+        user: userDetails?._id,
+        reason
+      }, { new: true, upsert: true });
+
+      message = "Add task in not interested";
+    }
+
+    res.status(200).json({
+      status: true,
+      message: message,
+    });
+  } catch (error) {
+    console.log("unLikeAndLike--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.updateSearchCount = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+
+    /* #swagger.parameters['task'] = {
+          in: 'query',
+          type: 'string',
+          required: false
+    } */
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+    const { task } = req.query;
+    const updateTaskCount = await taskModel.findOneAndUpdate({ _id: task }, { $inc: { searchCount: 1 } }, { new: true })
+    await categoryModel.findOneAndUpdate({ _id: updateTaskCount.type }, { $inc: { searchCount: 1 } }, { new: true })
+
+    res.status(200).json({
+      status: true,
+      message: "Search count update successfully",
+    });
+  } catch (error) {
+    console.log("updateSearchCount--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+}
+
+exports.requestTask = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+
+    /* #swagger.requestBody = {
+           required: true,
+           content: {
+             "application/json": {
+               schema: {
+                 type: "object",
+                 properties: {
+                   task: { type: "string" },
+                   receiver: { type: "string" }
+                 },
+               },
+             },
+           },
+         } 
+     */
+    const userId = req.user._id;
+    const { task, receiver } = req.body;
+    const getAssignTask = await taskModel.findOne({ _id: task, task_assign: true })
+    if (getAssignTask) {
+      return res.status(400).json({
+        status: false,
+        message: "This task is already assigned",
+      });
+    }
+    const checkTaskRequest = await taskRequestModel.findOne({ task, user: userId, status: "pending" })
+    if (checkTaskRequest) {
+      return res.status(400).json({
+        status: false,
+        message: "You already requested this task",
+      });
+    }
+    console.log(task, "===== task ========");
+
+    const createTaskRequest = await taskRequestModel.create({ task, user: userId, toUser: receiver })
+    if (!createTaskRequest) {
+      return res.status(400).json({
+        status: false,
+        message: "Task request not created",
+      });
+    }
+
+
+    const input = { fromUser: userId, toUser: receiver, message: "", type: "task", reqId: createTaskRequest._id, isFromRead: true }
+    await chatModel.create(input)
+    return res.status(200).json({
+      status: true,
+      message: "Task request created successfully",
+    });
+  } catch (error) {
+    res.status(500).json({ status: false, error: error.message });
+  }
+}
+
+exports.updateTaskRequest = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+
+    /* #swagger.requestBody = {
+           required: true,
+           content: {
+             "application/json": {
+               schema: {
+                 type: "object",
+                 properties: {
+                   requestId: { type: "string" },
+                   status: { type: "string" }
+                 },
+               },
+             },
+           },
+         } 
+     */
+
+    const userId = req.user._id;
+    const { requestId, status } = req.body;
+    const getRequestedTask = await taskRequestModel.findOne({ _id: requestId })
+    const getTaskDetails = await taskModel.findOne({ _id: getRequestedTask.task })
+    if (!getRequestedTask) {
+      return res.status(400).json({
+        status: false,
+        message: "Task request not found",
+      });
+    }
+
+    const getAssignRequestedTask = await taskRequestModel.findOne({ task: getRequestedTask.task, status: "accept" })
+    if (getAssignRequestedTask || getTaskDetails?.task_assign) {
+      return res.status(400).json({
+        status: false,
+        message: "This task is already assigned.",
+      });
+    }
+    const updateTaskRequest = await taskRequestModel.findOneAndUpdate({ _id: requestId }, { status }, { new: true })
+    if (!updateTaskRequest) {
+      return res.status(400).json({
+        status: false,
+        message: "Task request not updated",
+      });
+    }
+    if (status === "accept") {
+      const assignUserId = getTaskDetails?.userId?.toString() === getRequestedTask?.user?.toString() ? getRequestedTask?.toUser : getRequestedTask?.user
+      await taskModel.findOneAndUpdate({ _id: getRequestedTask.task }, { task_assign: true, task_assign_user: assignUserId, status: "accept" }, { new: true })
+    }
+    return res.status(200).json({
+      status: true,
+      message: "Task request updated successfully",
+    });
+  } catch (error) {
+    res.status(500).json({ status: false, error: error.message });
+  }
+}
+
+exports.getManageTask = async (req, res) => {
+
+  try {
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+    const { status } = req.body;
+
+    const userArray = [
+      {
+        $lookup: {
+          from: "reviews",
+          let: { userId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                }
+              }
+            }
+          ],
+          as: "reviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalReview: { $size: "$reviewData" },
+          isStarUser: { $in: ["$_id", userDetails?.starUser || []] },
+          isMarkUnRead: { $in: ["$_id", userDetails?.markUnRead || []] },
+        }
+      },
+      {
+        $project: {
+          name: 1,
+          profileImage: 1,
+          profession: 1,
+          bio: 1,
+          rating: 1,
+          totalReview: 1,
+          location: 1,
+          isStarUser: 1,
+          isMarkUnRead: 1
+        },
+      },
+    ];
+
+    const query = [
+      { $match: { user: { $in: [userDetails?._id] }, status: { $in: status } } },
+      {
+        $lookup: {
+          from: "tasks",
+          localField: "task",
+          foreignField: "_id",
+          as: "task",
+          pipeline: [
+            {
+              $lookup: {
+                from: "subcategories",
+                localField: "skills",
+                foreignField: "_id",
+                as: "skills",
+              },
+            },
+            {
+              $lookup: {
+                from: "categories",
+                localField: "type",
+                foreignField: "_id",
+                as: "type",
+                pipeline: [{ $project: { subCategory: 0 } }]
+              },
+            },
+            { $unwind: "$type" },
+            {
+              $lookup: {
+                from: "users",
+                localField: "userId",
+                foreignField: "_id",
+                pipeline: userArray,
+                as: "user",
+              },
+            },
+            { $unwind: "$user" },
+            {
+              $lookup: {
+                from: "taskrequests",
+                let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $and: [
+                          { $eq: ["$task", "$$taskId"] },
+                          { $eq: ["$user", "$$userId"] },
+                          { $eq: ["$status", "pending"] },
+                        ],
+                      },
+                    },
+                  }
+                ],
+                as: "requestedTaskData",
+              },
+            },
+            {
+              $addFields: {
+                isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+              }
+            },
+            {
+              $project: {
+                requestedTaskData: 0
+              }
+            }
+          ]
+        }
+      },
+      {
+        $unwind: { path: "$task", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $lookup: {
+          from: "users",
+          localField: "toUser",
+          foreignField: "_id",
+          as: "toUser",
+        }
+      },
+      {
+        $unwind: { path: "$toUser", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $in: ["$status", ["accept", "complete"]] }
+                  ]
+                }
+              }
+            },
+            {
+              $lookup: {
+                from: "users",
+                localField: "user",
+                foreignField: "_id",
+                pipeline: userArray,
+                as: "assignedUser"
+              }
+            },
+            {
+              $unwind: "$assignedUser"
+            }
+          ],
+          as: "taskRequest"
+        }
+      },
+      {
+        $addFields: {
+          assignedUser: { $arrayElemAt: ["$taskRequest.assignedUser", 0] },
+          taskImages: { $arrayElemAt: ["$taskRequest.images", 0] },
+          
+          // Extract current status from the taskRequest array if exists
+          currentStatus: { $arrayElemAt: ["$taskRequest.status", 0] }
+        }
+      },
+      {
+        $addFields: {
+          // If currentStatus exists, use it; otherwise, use the status from the task model
+          "task.images": "$images",
+          "task.currentStatus": {
+            $ifNull: ["$currentStatus", "$status"] // Ensure we set the correct status
+          },
+          "task.descriptionByUser": "$descriptionByUser",
+          "task.descriptionByToUser": "$descriptionByToUser"
+        }
+      },
+      {
+        $project: {
+          _id: 1,
+          task: 1,
+          user: 1,
+          toUser: 1,
+          createdAt: 1,
+          updatedAt: 1
+        }
+      }
+    ];
+
+    console.log("Aggregation Query:", JSON.stringify(query, null, 2)); // Log the aggregation query
+
+    const taskList = await taskRequestModel.aggregate(query);
+
+    console.log("Task List Result:", JSON.stringify(taskList, null, 2)); // Log the result of the aggregation
+
+    if (!taskList) {
+      return res.status(400).json({
+        status: false,
+        message: "Task request not found",
+      });
+    }
+    return res.status(200).json({
+      status: true,
+      message: "Task request created successfully",
+      data: taskList
+    });
+  } catch (error) {
+    console.error("Error in getManageTaskRequest:", error); // Log the error
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+exports.getManageTaskRequest = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const userDetails = await findUserById(userId, res);
+
+    const { status } = req.body;
+
+    const userArray = [
+      {
+        $lookup: {
+          from: "reviews",
+          let: { userId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                }
+              }
+            }
+          ],
+          as: "reviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalReview: { $size: "$reviewData" },
+          isStarUser: { $in: ["$_id", userDetails?.starUser || []] },
+          isMarkUnRead: { $in: ["$_id", userDetails?.markUnRead || []] },
+        }
+      },
+      {
+        $project: {
+          name: 1,
+          profileImage: 1,
+          profession: 1,
+          bio: 1,
+          rating: 1,
+          totalReview: 1,
+          location: 1,
+          isStarUser: 1,
+          isMarkUnRead: 1
+        },
+      },
+    ]
+
+    const query = [
+      { $match: { userId: { $in: [userDetails?._id] }, taskType: "home", status: { $in: status } } },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: userArray,
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+        }
+      },
+      {
+        $project: {
+          requestedTaskData: 0
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                  ]
+                }
+              }
+            },
+            {
+              $lookup: {
+                from: "users",
+                localField: "user",
+                foreignField: "_id",
+                pipeline: userArray,
+                as: "assignedUser"
+              }
+            },
+            {
+              $unwind: "$assignedUser"
+            }
+          ],
+          as: "taskRequest"
+        }
+      },
+      {
+        $addFields: {
+          assignedUser: { $arrayElemAt: ["$taskRequest.assignedUser", 0] },
+          taskImages: { $arrayElemAt: ["$taskRequest.images", 0] },
+          requestId: { $arrayElemAt: ["$taskRequest._id", 0] },
+          currentStatus: {
+            $ifNull: [{ $arrayElemAt: ["$taskRequest.status", 0] }, "$status"]
+          },
+          descriptionByUser: { $arrayElemAt: ["$taskRequest.descriptionByUser", 0] },
+          descriptionByToUser: { $arrayElemAt: ["$taskRequest.descriptionByToUser", 0] }
+
+        }
+      },
+      {
+        $project: {
+          _id: 1,
+          userId: 1,
+          taskType: 1,
+          skills: 1,
+          type: 1,
+          user: 1,
+          status: 1,
+          name: 1,
+          title: 1,
+          description: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          credit_hours: 1,
+          location: 1,
+          rating: 1,
+          searchCount: 1,
+          task_assign: 1,
+          task_assign_user: 1,
+          schedule_time: 1,
+          assignedUser: 1,
+          taskImages: 1,
+          currentStatus: 1,
+          requestId: 1,
+          descriptionByToUser: 1,
+          descriptionByUser: 1
+        }
+      }
+    ];
+
+    const taskList = await taskModel.aggregate(query);
+
+    // Format the response to wrap each task inside a `task` object
+    const formattedResponse = taskList.map(task => ({
+      _id: task.requestId,
+      // requestId: task.requestId,
+      task: {
+        _id: task._id,
+        userId: task.userId,
+        taskType: task.taskType,
+        skills: task.skills,
+        type: task.type,
+        user: task.user,
+        status: task.status,
+        name: task.name,
+        title: task.title,
+        description: task.description,
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+        credit_hours: task.credit_hours,
+        location: task.location,
+        rating: task.rating,
+        searchCount: task.searchCount,
+        task_assign: task.task_assign,
+        task_assign_user: task.task_assign_user,
+        assignedUser: task.assignedUser,
+        schedule_time: task.schedule_time,
+        images: task.taskImages,
+        currentStatus: task.currentStatus,  // Add currentStatus to the formatted data
+        requestId: task.requestId,
+        descriptionByToUser: task.descriptionByToUser,
+        descriptionByUser: task.descriptionByUser
+      }
+    }));
+   
+
+    return res.status(200).json({
+      status: true,
+      message: "Task request retrieved successfully",
+      data: formattedResponse
+    });
+  } catch (error) {
+    res.status(500).json({ status: false, error: error.message });
+  }
+}
+
+
+
+exports.requestCancelOrCompleteTask = async (req, res) => {
+    try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    // #swagger.autoQuery = false
+    /* #swagger.requestBody = {
+           required: true,
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    task: { 
+                      type: "string",
+                      description: "Task ID"
+                    },
+                    toUser: { 
+                      type: "string",
+                      description: "User ID to send request to"
+                    },
+                    description: { 
+                      type: "string",
+                      description: "Description of the request"
+                    },
+                    status: { 
+                      type: "string",
+                      description: "Status of the request (cancelRequest/completeRequest)",
+                      enum: ["cancelRequest", "completeRequest"]
+                    },
+                    files: {
+                      type: "array",
+                      items: {
+                        type: "string",
+                        format: "binary"
+                      },
+                      description: "Array of files (images, PDFs, or ZIP files) to upload. Maximum 5 files, 10MB each."
+                    }
+                  },
+                  required: ["task", "toUser", "status"]
+                }
+              }
+            }
+          }
+      */
+
+    const userId = req.user._id;
+    const { task, toUser, status, description } = req.body;
+    const getRequestedTask = await taskRequestModel.findOne({ task: task, status: "cancelRequest", $or: [{ user: userId, toUser }, { toUser: userId, user: toUser }] })
+    if (getRequestedTask) {
+      return res.status(400).json({
+        status: false,
+        message: "Request for cancel task already sent",
+      });
+    }
+
+    // Process uploaded files
+    const files = req.files ? req.files.map(file => ({
+      fileName: file.originalname,
+      fileUrl: file.location, // S3 URL
+      size: file.size
+    })) : [];
+
+    // Check if a request already exists for this task, user, toUser, and status
+    let taskRequest = await taskRequestModel.findOne({
+      task,
+      user: userId,
+      toUser,
+      // status
+    });
+
+    if (taskRequest) {
+      // Update the existing request
+      taskRequest = await taskRequestModel.findOneAndUpdate(
+        { _id: taskRequest._id },
+        {
+          descriptionByUser: description,
+          images: files,
+          status: status
+        },
+        { new: true }
+      );
+    } else {
+      // Create a new request
+      taskRequest = await taskRequestModel.create({
+        task,
+        user: userId,
+        toUser,
+        status,
+        descriptionByUser: description,
+        images: files
+      });
+    }
+
+    if (!taskRequest) {
+      return res.status(400).json({
+        status: false,
+        message: "Task request not created or updated",
+      });
+    }
+    return res.status(200).json({
+      status: true,
+      message: "Sent task request successfully",
+    });
+  } catch (error) {
+    res.status(500).json({ status: false, error: error.message });
+  }
+}
+
+exports.updateRequestCancelOrCompleteTask = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const { requestId, status, description, images } = req.body;
+
+    console.log("➡️ updateRequestCancelOrCompleteTask triggered");
+    console.log("User:", userId);
+    console.log("Request ID:", requestId);
+    console.log("New Status:", status);
+
+    const getRequestedTask = await taskRequestModel.findOne({ _id: requestId });
+
+    if (!getRequestedTask) {
+      console.error("❌ Task request not found");
+      return res.status(400).json({
+        status: false,
+        message: "Task request not found",
+      });
+    }
+
+    console.log("📦 Found Requested Task:", getRequestedTask.status);
+
+    // Update description and images regardless of logic
+    const updateTaskRequest = await taskRequestModel.findOneAndUpdate(
+      { _id: requestId },
+      {
+        status,
+        descriptionByToUser: description,
+        images,
+      },
+      { new: true }
+    );
+
+    if (!updateTaskRequest) {
+      console.error("❌ Failed to update task request");
+      return res.status(400).json({
+        status: false,
+        message: "Task request not updated",
+      });
+    }
+
+    // Main logic for handling status transitions
+    const taskId = getRequestedTask.task;
+
+    if (getRequestedTask.status === "completeRequest" && status === "complete") {
+      console.log("✅ Completing task...");
+
+      await taskModel.findOneAndUpdate({ _id: taskId }, { status: "complete" });
+      await taskRequestModel.findOneAndUpdate({ _id: requestId }, { status: "complete" });
+
+    } else if (getRequestedTask.status === "cancelRequest" && status === "reject") {
+      console.log("🛑 Cancelling task...");
+
+      await taskModel.findOneAndUpdate({ _id: taskId }, { status: "accept" });
+      await taskRequestModel.findOneAndUpdate({ _id: requestId }, { status: "accept" });
+
+    }else if (getRequestedTask.status === "cancelRequest" && status === "cancel") {
+      console.log("🛑 Cancelling task...");
+
+      await taskModel.findOneAndUpdate({ _id: taskId }, { status: "cancel" });
+      await taskRequestModel.findOneAndUpdate({ _id: requestId }, { status: "cancel" });
+
+    }
+     else if (getRequestedTask.status === "completeRequest" && status === "reject") {
+      console.log("↩️ Reverting complete request back to 'accept'");
+
+      await taskModel.findOneAndUpdate({ _id: taskId }, { status: "accept" });
+      await taskRequestModel.findOneAndUpdate({ _id: requestId }, { status: "accept" });
+
+    } else {
+      console.log("⚠️ No specific status transition matched.");
+    }
+
+    return res.status(200).json({
+      status: true,
+      message: "Task request updated successfully",
+    });
+  } catch (error) {
+    console.error("🔥 Internal error:", error.message);
+    return res.status(500).json({
+      status: false,
+      error: error.message,
+    });
+  }
+};
+
+
+
+exports.manageTaskDetails = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    /*  #swagger.parameters['task'] = {
+             in: 'query',
+             type: 'string',
+             required: true
+     } */
+
+    const userId = req.user._id;
+    const { task } = req.query;
+    const currentUser = await findUserById(userId, res);
+
+    // const scheduleTimesQuery = await this.scheduleTimesGetLocalFormate()
+
+    const queryArray = [
+      { $match: { _id: new mongoose.Types.ObjectId(task) } },
+      {
+        $lookup: {
+          from: "subcategories",
+          localField: "skills",
+          foreignField: "_id",
+          as: "skills",
+        },
+      },
+      {
+        $lookup: {
+          from: "categories",
+          localField: "type",
+          foreignField: "_id",
+          as: "type",
+          pipeline: [{ $project: { subCategory: 0 } }]
+        },
+      },
+      { $unwind: "$type" },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $lookup: {
+                from: "reviews",
+                let: { userId: "$_id" },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $eq: [{ $toObjectId: "$taskUser" }, "$$userId"]
+                      }
+                    }
+                  },
+                ],
+                as: "reviewData",
+              },
+            },
+            {
+              $addFields: {
+                totalReview: { $size: "$reviewData" },
+                isStarUser: { $in: ["$_id", currentUser?.starUser || []] },
+                isMarkUnRead: { $in: ["$_id", currentUser?.markUnRead || []] }
+              }
+            },
+            {
+              $project: {
+                name: 1,
+                profileImage: 1,
+                profession: 1,
+                bio: 1,
+                rating: 1,
+                totalReview: 1,
+                isStarUser: 1,
+                isMarkUnRead: 1,
+                favoriteUsers: 1,
+                favoriteTasks: 1
+              },
+            },
+          ],
+          as: "user",
+        },
+      },
+      { $unwind: "$user" },
+      {
+        $lookup: {
+          from: "not-interesteds",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                reason: 1,
+              },
+            },
+            {
+              $lookup: {
+                from: "reasons",
+                localField: "reason",
+                foreignField: "_id",
+                as: "reasonsData",
+              },
+
+            },
+            {
+              $unwind: { path: "$reasonsData", preserveNullAndEmptyArrays: true }
+            },
+          ],
+          as: "notinterestedData",
+        },
+      },
+      {
+        $addFields: {
+          isNotInterested: { $gt: [{ $size: "$notinterestedData" }, 0] }
+        }
+      },
+      {
+        $lookup: {
+          from: "taskrequests",
+          let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $and: [
+                    { $eq: ["$task", "$$taskId"] },
+                    { $eq: ["$user", "$$userId"] },
+                    { $eq: ["$status", "pending"] },
+                  ],
+                },
+              },
+            }
+          ],
+          as: "requestedTaskData",
+        },
+      },
+      {
+        $addFields: {
+          isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+        }
+      },
+      {
+        $addFields: {
+          isFavorite: { $in: [new mongoose.Types.ObjectId(task), currentUser.favoriteTasks || []] }
+        }
+      },
+      {
+        $unwind: { path: "$notinterestedData", preserveNullAndEmptyArrays: true }
+      },
+      {
+        $addFields: {
+          reason: "$notinterestedData.reasonsData" // Add only the 'title' field to root
+        }
+      },
+      {
+        $lookup: {
+          from: "reviews",
+          let: { task: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ["$task", "$$task"] }
+              }
+            }
+          ],
+          as: "taskReviewData",
+        },
+      },
+      {
+        $addFields: {
+          totalTaskReview: { $size: "$taskReviewData" }
+        }
+      },
+      { $project: { notinterestedData: 0, taskReviewData: 0, } }
+    ]
+
+    const [taskDetails] = await taskModel.aggregate(queryArray);
+
+    res.status(200).json({
+      status: true,
+      message: "Task details retrieve successfully",
+      data: taskDetails
+    });
+  } catch (error) {
+    console.log("taskList--error===>", error);
+    res.status(500).json({ status: false, error: error.message });
+  }
+};
+
+/* -------- functions ------ */
+exports.taskFindById = async (taskId, res) => {
+  const findTask = await taskModel.findById(taskId);
+  // console.log("findTask==>", findTask);
+  if (!findTask) return res.status(404).json({ status: false, message: "Task Not Found" });
+  return findTask;
+};
+
+// Helper function to validate and filter task request statuses
+exports.validateAndFilterTaskStatuses = (statusArray) => {
+  const validStatuses = [
+    "pending", 
+    "accept", 
+    "reject", 
+    "cancelRequest", 
+    "completeRequest", 
+    "complete", 
+    "cancel"
+  ];
+
+  if (!statusArray || !Array.isArray(statusArray) || statusArray.length === 0) {
+    return {
+      isValid: false,
+      message: "Status array is required and must not be empty",
+      filteredStatuses: []
+    };
+  }
+
+  const filteredStatuses = statusArray.filter(s => validStatuses.includes(s));
+  
+  if (filteredStatuses.length === 0) {
+    return {
+      isValid: false,
+      message: "No valid statuses provided",
+      filteredStatuses: []
+    };
+  }
+
+  return {
+    isValid: true,
+    message: "Status validation successful",
+    filteredStatuses: filteredStatuses
+  };
+};
+
+// Helper function to get task request aggregation pipeline
+exports.getTaskRequestAggregationPipeline = (userId, userDetails, userArray, filteredStatuses) => {
+  return [
+    { 
+      $match: { 
+        user: { $in: [userDetails?._id] }, 
+        status: { $in: filteredStatuses } 
+      } 
+    },
+    {
+      $lookup: {
+        from: "tasks",
+        localField: "task",
+        foreignField: "_id",
+        as: "task",
+        pipeline: [
+          {
+            $lookup: {
+              from: "subcategories",
+              localField: "skills",
+              foreignField: "_id",
+              as: "skills",
+            },
+          },
+          {
+            $lookup: {
+              from: "categories",
+              localField: "type",
+              foreignField: "_id",
+              as: "type",
+              pipeline: [{ $project: { subCategory: 0 } }]
+            },
+          },
+          { $unwind: "$type" },
+          {
+            $lookup: {
+              from: "users",
+              localField: "userId",
+              foreignField: "_id",
+              pipeline: userArray,
+              as: "user",
+            },
+          },
+          { $unwind: "$user" },
+          {
+            $lookup: {
+              from: "taskrequests",
+              let: { taskId: { $toObjectId: "$_id" }, userId: { $toObjectId: `${userId}` } },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ["$task", "$$taskId"] },
+                        { $eq: ["$user", "$$userId"] },
+                        { $eq: ["$status", "pending"] },
+                      ],
+                    },
+                  }
+                }
+              ],
+              as: "requestedTaskData",
+            },
+          },
+          {
+            $addFields: {
+              isRequested: { $gt: [{ $size: "$requestedTaskData" }, 0] }
+            }
+          },
+          {
+            $project: {
+              requestedTaskData: 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      $unwind: { path: "$task", preserveNullAndEmptyArrays: true }
+    },
+    {
+      $lookup: {
+        from: "users",
+        localField: "toUser",
+        foreignField: "_id",
+        as: "toUser",
+      }
+    },
+    {
+      $unwind: { path: "$toUser", preserveNullAndEmptyArrays: true }
+    },
+    {
+      $addFields: {
+        "task.images": "$images",
+        "task.currentStatus": "$status",
+        "task.descriptionByUser": "$descriptionByUser",
+        "task.descriptionByToUser": "$descriptionByToUser"
+      }
+    },
+    {
+      $project: {
+        _id: 1,
+        task: 1,
+        user: 1,
+        toUser: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        status: 1,
+        images: 1,
+        descriptionByUser: 1,
+        descriptionByToUser: 1
+      }
+    },
+    {
+      $sort: { createdAt: -1 }
+    }
+  ];
+};
+
+exports.scheduleTimesGetLocalFormate = async () => {
+  const query = [
+    {
+      $addFields: {
+        scheduleTimeSet: {
+          $map: {
+            input: "$schedule_time",
+            as: "record",
+            in: {
+              _id: "$$record._id",
+              date: {
+                $dateToString: {
+                  format: "%Y-%m-%d",
+                  date: "$$record.date",
+                },
+              },
+              local_start_hour: {
+                $mod: [
+                  {
+                    $hour: {
+                      date: { $toDate: "$$record.start_time" },
+                      timezone: "Asia/Kolkata",
+                    },
+                  },
+                  12,
+                ], // 12-hour format
+              },
+              local_start_minute: {
+                $toString: {
+                  $minute: {
+                    date: { $toDate: "$$record.start_time" },
+                    timezone: "Asia/Kolkata",
+                  },
+                },
+              },
+              local_start_am_pm: {
+                $cond: [
+                  {
+                    $gte: [
+                      {
+                        $hour: {
+                          date: { $toDate: "$$record.start_time" },
+                          timezone: "Asia/Kolkata",
+                        },
+                      },
+                      12,
+                    ],
+                  },
+                  "PM",
+                  "AM",
+                ],
+              },
+              local_end_hour: {
+                $mod: [
+                  {
+                    $hour: {
+                      date: { $toDate: "$$record.end_time" },
+                      timezone: "Asia/Kolkata",
+                    },
+                  },
+                  12,
+                ], // 12-hour format
+              },
+              local_end_minute: {
+                $toString: {
+                  $minute: {
+                    date: { $toDate: "$$record.end_time" },
+                    timezone: "Asia/Kolkata",
+                  },
+                },
+              },
+              local_end_am_pm: {
+                $cond: [
+                  {
+                    $gte: [
+                      {
+                        $hour: {
+                          date: { $toDate: "$$record.end_time" },
+                          timezone: "Asia/Kolkata",
+                        },
+                      },
+                      12,
+                    ],
+                  },
+                  "PM",
+                  "AM",
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    {
+      $addFields: {
+        schedule_times: {
+          $map: {
+            input: "$scheduleTimeSet",
+            as: "record",
+            in: {
+              _id: "$$record._id",
+              date: "$$record.date",
+              start_time: {
+                $concat: [
+                  { $toString: "$$record.local_start_hour" },
+                  ":",
+                  {
+                    $cond: [
+                      {
+                        $eq: [{ $strLenCP: "$$record.local_start_minute" }, 1],
+                      },
+                      { $concat: ["0", "$$record.local_start_minute"] },
+                      "$$record.local_start_minute",
+                    ],
+                  },
+                  " ",
+                  "$$record.local_start_am_pm",
+                ],
+              },
+              end_time: {
+                $concat: [
+                  { $toString: "$$record.local_end_hour" },
+                  ":",
+                  {
+                    $cond: [
+                      {
+                        $eq: [{ $strLenCP: "$$record.local_end_minute" }, 1],
+                      },
+                      { $concat: ["0", "$$record.local_end_minute"] },
+                      "$$record.local_end_minute",
+                    ],
+                  },
+                  " ",
+                  "$$record.local_end_am_pm",
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+  ];
+  return query;
+};
+
+
+exports.getGroupMessage = async (req, res) => {
+  try {
+    // #swagger.tags = ['Tasks']
+    // #swagger.autoBody = false
+    /* #swagger.security = [{
+          "bearerAuth": []
+    }] */
+    /*  #swagger.parameters['taskId'] = {
+             in: 'query',
+             type: 'string',
+             required: true
+     } */
+    /*  #swagger.parameters['page'] = {
+             in: 'query',
+             type: 'string',
+             required: false
+     } */
+    /*  #swagger.parameters['limit'] = {
+             in: 'query',
+             type: 'string',
+             required: false
+     } */
+    
+    const { taskId, page = 1, limit = 10 } = req.query;
+    console.log(taskId, "=========== taskId ===============");
+    
+    if (!taskId) {
+      return res.status(400).json({
+        status: false,
+        message: "Task ID is required"
+      });
+    }
+  
+    const skip = (parseInt(page) - 1) * parseInt(limit);
+    
+    const groupMsg = await groupMessageModel.find({ taskId })
+      .populate([
+        { path: 'fromUser', select: 'name profileImage' }
+      ])
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(parseInt(limit));
+
+    const totalCount = await groupMessageModel.countDocuments({ taskId });
+
+    // Fetch the status of the task
+    const task = await taskModel.findById(taskId).select('status');
+
+    return res.status(200).json({
+      status: true,
+      message: "Group messages retrieved successfully",
+      data: groupMsg,
+      taskStatus: task ? task.status : null,
+      pagination: {
+        currentPage: parseInt(page),
+        totalPages: Math.ceil(totalCount / parseInt(limit)),
+        totalCount: totalCount,
+        hasNextPage: skip + groupMsg.length < totalCount,
+        hasPrevPage: parseInt(page) > 1
+      }
+    });
+  } catch (error) {
+    console.log(error, "=========== error in getGroupMessage ===============");
+    return res.status(500).json({
+      status: false,
+      message: error.message,
+    }); 
+  }
+}
+
+

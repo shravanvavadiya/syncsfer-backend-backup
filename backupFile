@@ -1,0 +1,238 @@
+/* #swagger.requestBody = {
+          required: true,
+          content: {
+            "multipart/form-data": {
+              schema: {
+                type: "object",
+                properties: {
+                  profileImage: { type: "string", format: "binary" },
+                  name: { type: "string" },
+                  profession: { type: "string" },
+                  bio: { type: "string" },
+                  address: { type: "string" },
+                  skills: { type: "string" },
+                  timeSlots: { type: "string" },
+                },
+              },
+            },
+          },
+        } 
+*/
+
+
+{[
+  {
+    $match: {
+      _id:ObjectId('6779049b0436aa1d50402038')
+    }
+  },
+  {
+    $lookup: {
+      from: "tasks",
+      localField: "favoriteTasks",
+      foreignField: "_id",
+      as: "favoriteTasks"
+    }
+  },
+  {$unwind: "$favoriteTasks"},
+  {
+          $lookup:{
+            from: "users",
+			      localField: "favoriteTasks.userId",
+      			foreignField: "_id",
+            pipeline:[
+              {
+                $project:{
+                  name:1,
+                  profileImage:1,
+                  profession:1,
+                  bio:1,
+                }
+              }
+            ],
+            as:"favTaskUser"
+          }
+  },
+  {$unwind: "$favTaskUser"},
+    {
+          $lookup:{
+            from: "subcategories",
+			      localField: "favoriteTasks.skills",
+      			foreignField: "_id",
+            as:"favTaskUser_skills"
+          }
+    },
+    {
+          $lookup:{
+            let:{userId:"$favTaskUser._id"},
+            from: "reviews",
+            pipeline:[
+              {$match:{$expr:{user:"$$userId"}}}
+            ],
+            as:"reviews"
+          }
+    },
+  {
+    $project: {
+      _id:0,
+      taskId:"$favoriteTasks._id",
+      title:"$favoriteTasks.title",
+      description:"$favoriteTasks.description",
+      type:"$favoriteTasks.type",
+      credit_hours:"$favoriteTasks.credit_hours",
+      schedule_time:"$favoriteTasks.schedule_time",
+      location:"$favoriteTasks.location",
+      skills:"$favTaskUser_skills",
+      user:"$favTaskUser",
+      totalReview: {$size:"$reviews"},
+      reviewAvg:{$avg:"$reviews.rating"}
+    }
+  },
+  {
+        $addFields: {
+          scheduleTimeSet: {
+            $map: {
+              input: "$schedule_time",
+              as: "record",
+              in: {
+                _id: "$$record._id",
+                date: {
+                  $dateToString: {
+                    format: "%Y-%m-%d",
+                    date: "$$record.date",
+                  },
+                },
+                local_start_hour: {
+                  $mod: [
+                    {
+                      $hour: {
+                        date: { $toDate: "$$record.start_time" },
+                        timezone: "Asia/Kolkata",
+                      },
+                    },
+                    12,
+                  ], // 12-hour format
+                },
+                local_start_minute: {
+                  $toString: {
+                    $minute: {
+                      date: { $toDate: "$$record.start_time" },
+                      timezone: "Asia/Kolkata",
+                    },
+                  },
+                },
+                local_start_am_pm: {
+                  $cond: [
+                    {
+                      $gte: [
+                        {
+                          $hour: {
+                            date: { $toDate: "$$record.start_time" },
+                            timezone: "Asia/Kolkata",
+                          },
+                        },
+                        12,
+                      ],
+                    },
+                    "PM",
+                    "AM",
+                  ],
+                },
+                local_end_hour: {
+                  $mod: [
+                    {
+                      $hour: {
+                        date: { $toDate: "$$record.end_time" },
+                        timezone: "Asia/Kolkata",
+                      },
+                    },
+                    12,
+                  ], // 12-hour format
+                },
+                local_end_minute: {
+                  $toString: {
+                    $minute: {
+                      date: { $toDate: "$$record.end_time" },
+                      timezone: "Asia/Kolkata",
+                    },
+                  },
+                },
+                local_end_am_pm: {
+                  $cond: [
+                    {
+                      $gte: [
+                        {
+                          $hour: {
+                            date: { $toDate: "$$record.end_time" },
+                            timezone: "Asia/Kolkata",
+                          },
+                        },
+                        12,
+                      ],
+                    },
+                    "PM",
+                    "AM",
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        $addFields: {
+          schedule_times: {
+            $map: {
+              input: "$scheduleTimeSet",
+              as: "record",
+              in: {
+                _id: "$$record._id",
+                date: "$$record.date",
+                start_time: {
+                  $concat: [
+                    { $toString: "$$record.local_start_hour" },
+                    ":",
+                    {
+                      $cond: [
+                        {
+                          $eq: [
+                            { $strLenCP: "$$record.local_start_minute" },
+                            1,
+                          ],
+                        },
+                        { $concat: ["0", "$$record.local_start_minute"] },
+                        "$$record.local_start_minute",
+                      ],
+                    },
+                    " ",
+                    "$$record.local_start_am_pm",
+                  ],
+                },
+                end_time: {
+                  $concat: [
+                    { $toString: "$$record.local_end_hour" },
+                    ":",
+                    {
+                      $cond: [
+                        {
+                          $eq: [{ $strLenCP: "$$record.local_end_minute" }, 1],
+                        },
+                        { $concat: ["0", "$$record.local_end_minute"] },
+                        "$$record.local_end_minute",
+                      ],
+                    },
+                    " ",
+                    "$$record.local_end_am_pm",
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+  { $unset: ["scheduleTimeSet", "schedule_time"] },
+]}
+
+
+
+
